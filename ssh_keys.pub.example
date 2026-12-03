@@ -1,0 +1,5 @@
+# Skopiuj jako ssh_keys.pub i ustaw: chmod 600 ssh_keys.pub
+# Wpisz po jednym kluczu publicznym w linii. Linie puste i # są ignorowane.
+
+# ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI... laptop
+# ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI... stacjonarny
