@@ -1,44 +1,14 @@
 #!/usr/bin/env bash
 #
-# Ubuntu 24.04 LXC & microVM Creator (Docker + optional Hawser) — Proxmox
-# Sprzęt: GMKtec K8 Plus (Ryzen 7 8845HS)
+# Ubuntu LXC & microVM Creator (Docker + optional Hawser) — Proxmox
 #
-# Użycie:  ./ubuntu24-creator.sh
-# Konfig:  .env oraz ssh_keys.pub w katalogu repozytorium (ładowane przez lib/config.sh)
+# Użycie:  ./ubuntu-creator.sh
+# Konfig:  env.example (domyślne wartości) nadpisywany przez .env, oraz ssh_keys.pub;
+#          ładuje to lib/config.sh, w samym skrypcie nie ma żadnych domyślnych wartości
 #
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-
-##############################################
-# WARTOŚCI DOMYŚLNE (nadpisywane przez .env i ssh_keys.pub)
-##############################################
-DEFAULT_SSH_KEYS=()
-
-DEFAULT_INSTANCE_TYPE="lxc"  # "lxc" albo "microvm"
-
-DEFAULT_BRIDGE="vmbr0"
-DEFAULT_NET_BASE="172.16.0"
-DEFAULT_GATEWAY="172.16.0.1"
-DEFAULT_VLAN="16"
-DEFAULT_CIDR="24"
-DEFAULT_DNS="172.16.0.1"
-
-DEFAULT_HOSTNAME="docker-host"
-DEFAULT_CORES="4"
-DEFAULT_RAM="4096"
-DEFAULT_SWAP="512"            # tylko LXC
-DEFAULT_DISK_SIZE="12"        # w GiB
-DEFAULT_STORAGE="local-btrfs"
-TEMPLATE_STORAGE="local-btrfs" # dla tarballi LXC (vztmpl)
-DEFAULT_UNPRIVILEGED="1"      # tylko LXC
-DEFAULT_ONBOOT="1"
-
-HAWSER_TOKEN="WSTAW_TUTAJ_WLASNY_TOKEN"
-HAWSER_CONFIG_DIR="/opt/hawser"
-HAWSER_STACKS_DIR="/opt/hawser-stacks"
-HAWSER_PORT="2376"
-DEFAULT_INSTALL_HAWSER="y"
 
 ##############################################
 # KOLORY
@@ -53,6 +23,8 @@ C_BOLD='\033[1m'
 ##############################################
 # STAN GLOBALNY
 ##############################################
+DEFAULT_SSH_KEYS=()   # wypełnia lib/config.sh z ssh_keys.pub
+UBUNTU_VERSION=""
 INSTANCE_TYPE=""
 SSH_KEY_FILE=""
 TEMP_MICROVM_ID=""
@@ -82,7 +54,7 @@ header_info() {
 | | | | '_ \| | | | '_ \| __| | | |   __) | || |_| | | | || |_
 | |_| | |_) | |_| | | | | |_| |_| |  / __/|__   _| |_| |__   _|
  \___/|_.__/ \__,_|_| |_|\__|\__,_| |_____|  |_|(_)___/   |_|
-   PROXMOX CREATOR: LXC / microVM (Ubuntu 24.04 + Docker + Hawser)
+   PROXMOX CREATOR: LXC / microVM (Ubuntu + Docker + Hawser)
 EOF_BANNER
 }
 
@@ -209,6 +181,7 @@ select_storage() {
   local req_content="$1"
   local prompt_label="$2"
   local default_store="$3"
+  local result_var="${4:-FINAL_STORAGE}"  # nazwa zmiennej globalnej, do której trafia wybór
   local -a rows=() names=()
   local line idx=1 choice chosen=""
 
@@ -221,24 +194,29 @@ select_storage() {
     exit 1
   fi
 
+  # Domyślny storage spoza listy (nie ma go na tym hoście) — zaznacz pierwszy z listy jako domyślny
   local default_valid=0
+  for line in "${rows[@]}"; do
+    if [[ "${line%%|*}" == "$default_store" ]]; then
+      default_valid=1
+    fi
+  done
+  if [[ "$default_valid" -eq 0 ]]; then
+    default_store="${rows[0]%%|*}"
+  fi
+
   echo ""
   echo -e "${C_CYAN}${prompt_label} (obsługujące '${req_content}'):${C_RESET}"
   for line in "${rows[@]}"; do
     IFS='|' read -r s_name s_type s_avail <<< "$line"
     names+=("$s_name")
     if [[ "$s_name" == "$default_store" ]]; then
-      default_valid=1
       echo "  ${idx}) ${s_name} (${s_type}, wolne: ${s_avail}) [domyślny]"
     else
       echo "  ${idx}) ${s_name} (${s_type}, wolne: ${s_avail})"
     fi
     idx=$((idx + 1))
   done
-
-  if [[ "$default_valid" -eq 0 ]]; then
-    default_store="${names[0]}"
-  fi
 
   read -rp "Wybierz numer lub nazwę [$default_store]: " choice
   choice=${choice:-$default_store}
@@ -258,7 +236,7 @@ select_storage() {
     exit 1
   fi
 
-  FINAL_STORAGE="$chosen"
+  printf -v "$result_var" '%s' "$chosen"
 }
 
 is_valid_ipv4() {
@@ -280,6 +258,10 @@ is_valid_hostname() {
   local h="$1"
   (( ${#h} >= 1 && ${#h} <= 63 )) || return 1
   [[ "$h" =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$ ]]
+}
+
+is_valid_ubuntu_version() {
+  [[ "$1" =~ ^[0-9]{2}\.[0-9]{2}$ ]]
 }
 
 validate_env_defaults() {
@@ -308,6 +290,29 @@ validate_env_defaults() {
 
   if [[ "$DEFAULT_ONBOOT" != "0" && "$DEFAULT_ONBOOT" != "1" ]]; then
     msg_error "DEFAULT_ONBOOT w .env musi wynosić 0 albo 1 (jest: '$DEFAULT_ONBOOT')."
+    exit 1
+  fi
+
+  # Strefa czasowa: najpierw składnia (żadnych ścieżek), potem — jeśli host ma tzdata — czy taka strefa istnieje
+  if [[ ! "$DEFAULT_TIMEZONE" =~ ^[A-Za-z0-9_+,-]+(/[A-Za-z0-9_+,-]+){0,2}$ ]]; then
+    msg_error "DEFAULT_TIMEZONE w .env musi być nazwą strefy, np. UTC albo Europe/Paris (jest: '$DEFAULT_TIMEZONE')."
+    exit 1
+  fi
+  if [[ -d /usr/share/zoneinfo && ! -e "/usr/share/zoneinfo/${DEFAULT_TIMEZONE}" ]]; then
+    msg_error "DEFAULT_TIMEZONE w .env nie jest znaną strefą czasową: '$DEFAULT_TIMEZONE' (lista: ls -R /usr/share/zoneinfo)."
+    exit 1
+  fi
+
+  local pkg
+  for pkg in $DEFAULT_EXTRA_PACKAGES; do  # celowo bez cudzysłowów: lista nazw oddzielonych spacjami
+    if [[ ! "$pkg" =~ ^[a-z0-9][a-z0-9.+:-]*$ ]]; then
+      msg_error "Nieprawidłowa nazwa pakietu w DEFAULT_EXTRA_PACKAGES: '$pkg'"
+      exit 1
+    fi
+  done
+
+  if ! is_valid_ubuntu_version "$DEFAULT_UBUNTU_VERSION"; then
+    msg_error "DEFAULT_UBUNTU_VERSION w .env musi mieć format RR.MM, czyli rok i miesiąc jak w nazwie wydania (jest: '$DEFAULT_UBUNTU_VERSION')."
     exit 1
   fi
 }
@@ -417,7 +422,7 @@ collect_input() {
 
   [[ "$DEFAULT_INSTANCE_TYPE" == "microvm" ]] && default_type_num="2"
 
-  echo -e "${C_YELLOW}Kreator utworzy Ubuntu 24.04 (z opcją Docker CE i Hawser).${C_RESET}"
+  echo -e "${C_YELLOW}Kreator utworzy Ubuntu (z opcją Docker CE i Hawser).${C_RESET}"
   echo ""
   echo -e "${C_CYAN}Typ instancji:${C_RESET}"
   echo "  1) LXC     (pct — współdzielony kernel hosta)"
@@ -432,6 +437,13 @@ collect_input() {
   esac
 
   require_mode_commands
+
+  read -rp "Wersja Ubuntu (RR.MM) [$DEFAULT_UBUNTU_VERSION]: " UBUNTU_VERSION
+  UBUNTU_VERSION=${UBUNTU_VERSION:-$DEFAULT_UBUNTU_VERSION}
+  if ! is_valid_ubuntu_version "$UBUNTU_VERSION"; then
+    msg_error "Wersja Ubuntu musi mieć format RR.MM, czyli rok i miesiąc jak w nazwie wydania (jest: '$UBUNTU_VERSION')."
+    exit 1
+  fi
 
   echo ""
   read -rp "ID kontenera/VM [$default_id]: " CTID
@@ -460,7 +472,11 @@ collect_input() {
 
   if [[ "$INSTANCE_TYPE" == "lxc" ]]; then
     select_storage "rootdir" "Storage dla rootfs LXC" "$DEFAULT_STORAGE"
-    check_storage_supports "$TEMPLATE_STORAGE" "vztmpl"
+    # Domyślny storage szablonów może nie istnieć na tym hoście — wtedy zapytaj, zamiast przerywać
+    if ! check_storage_supports "$TEMPLATE_STORAGE" "vztmpl" 2>/dev/null; then
+      msg_warn "Storage '$TEMPLATE_STORAGE' nie istnieje, jest nieaktywny lub nie obsługuje 'vztmpl'. Wybierz storage dla szablonów LXC."
+      select_storage "vztmpl" "Storage dla szablonów LXC" "local" TEMPLATE_STORAGE
+    fi
   else
     select_storage "images" "Storage dla dysku microVM" "$DEFAULT_STORAGE"
   fi
@@ -532,7 +548,7 @@ show_preview() {
   echo " Typ:          $INSTANCE_TYPE"
   echo " ID:           $CTID"
   echo " Hostname:     $HOSTNAME"
-  echo " OS:           Ubuntu 24.04"
+  echo " OS:           Ubuntu $UBUNTU_VERSION"
   if [[ -n "$FINAL_VLAN" ]]; then
     echo " Bridge/VLAN:  $FINAL_BRIDGE / tag $FINAL_VLAN"
   else
@@ -541,14 +557,16 @@ show_preview() {
   echo " IP:           $FINAL_IP/$FINAL_CIDR"
   echo " Gateway:      $FINAL_GW"
   echo " DNS:          $FINAL_DNS"
+  echo " Strefa:       $DEFAULT_TIMEZONE"
   echo " Storage/Dysk: $FINAL_STORAGE / ${FINAL_DISK_SIZE}G"
   echo " Cores/RAM:    $DEFAULT_CORES / ${DEFAULT_RAM} MB"
   if [[ "$INSTANCE_TYPE" == "lxc" ]]; then
+    echo " Szablon:      $TEMPLATE_STORAGE (vztmpl)"
     echo " Swap:         $DEFAULT_SWAP MB"
     echo " Unprivileged: $DEFAULT_UNPRIVILEGED  OnBoot: $DEFAULT_ONBOOT"
   else
     echo " Kernel:       pve-microvm (KVM izolowany, OnBoot: $DEFAULT_ONBOOT)"
-    echo " Szablon:      brak (budowa w locie z OCI ubuntu:24.04)"
+    echo " Szablon:      brak (budowa w locie z OCI ubuntu:${UBUNTU_VERSION})"
   fi
   echo " SSH keys:     $(count_ssh_keys) wczytanych"
   if [[ "$(count_ssh_keys)" -eq 0 ]]; then
@@ -558,7 +576,7 @@ show_preview() {
   if [[ "$INSTALL_DOCKER" =~ ^[yY]$ ]]; then
     echo " Docker CE:    TAK"
   else
-    echo " Docker CE:    NIE (tylko base: nano, git, curl, ping, ssh)"
+    echo " Docker CE:    NIE (tylko base: openssh-server, curl, tzdata${DEFAULT_EXTRA_PACKAGES:+ + $DEFAULT_EXTRA_PACKAGES})"
   fi
 
   if [[ "$INSTALL_HAWSER" =~ ^[yY]$ ]]; then
@@ -633,9 +651,10 @@ sys.exit(int(data.get("exitcode", 0)))
 # TRYB LXC
 ##############################################
 get_lxc_template() {
-  msg_info "Szukam szablonu Ubuntu 24.04 na $TEMPLATE_STORAGE..."
+  msg_info "Szukam szablonu Ubuntu $UBUNTU_VERSION na $TEMPLATE_STORAGE..."
+  # Wzorzec budowany z wersji: index() porównuje dosłownie, więc jedna wersja nie łapie szablonu innej
   TEMPLATE_VOLID=$(pveam list "$TEMPLATE_STORAGE" 2>/dev/null \
-    | awk '/ubuntu-24\.04.*amd64.*tar/ {print $1}' | sort -V | tail -n1 || true)
+    | awk -v ver="$UBUNTU_VERSION" 'index($1, "/ubuntu-" ver) && /amd64.*tar/ {print $1}' | sort -V | tail -n1 || true)
 
   if [[ -z "$TEMPLATE_VOLID" ]]; then
     msg_info "Brak lokalnego szablonu — aktualizuję listę pveam..."
@@ -643,11 +662,11 @@ get_lxc_template() {
 
     local name
     name=$(pveam available --section system \
-      | awk '/ubuntu-24\.04.*amd64.*tar/ {print $2}' | sort -V | tail -n1 || true)
+      | awk -v ver="$UBUNTU_VERSION" 'index($2, "ubuntu-" ver) == 1 && /amd64.*tar/ {print $2}' | sort -V | tail -n1 || true)
 
     if [[ -z "$name" ]]; then
-      msg_error "Nie znaleziono szablonu Ubuntu 24.04. Ręcznie:"
-      echo "  pveam update && pveam available --section system | grep ubuntu-24.04"
+      msg_error "Nie znaleziono szablonu Ubuntu $UBUNTU_VERSION. Ręcznie:"
+      echo "  pveam update && pveam available --section system | grep ubuntu-$UBUNTU_VERSION"
       exit 1
     fi
 
@@ -739,7 +758,7 @@ start_lxc_container() {
 ##############################################
 create_microvm_instance() {
   TEMP_MICROVM_ID=$(get_free_temp_vmid)
-  msg_info "Budowanie obrazu bazowego microVM (ubuntu:24.04) w locie [temp ID: $TEMP_MICROVM_ID]..."
+  msg_info "Budowanie obrazu bazowego microVM (ubuntu:${UBUNTU_VERSION}) w locie [temp ID: $TEMP_MICROVM_ID]..."
 
   local tmp_name="${HOSTNAME:0:59}"
   while [[ "$tmp_name" == *- || "$tmp_name" == *. ]]; do
@@ -749,7 +768,7 @@ create_microvm_instance() {
 
   pve-microvm-template \
     --trust-image \
-    --image ubuntu:24.04 \
+    --image "ubuntu:${UBUNTU_VERSION}" \
     --vmid "$TEMP_MICROVM_ID" \
     --name "$tmp_name" \
     --storage "$FINAL_STORAGE" \
@@ -774,7 +793,7 @@ create_microvm_instance() {
     --onboot "$DEFAULT_ONBOOT" \
     --boot order=scsi0 \
     --tags microvm \
-    --description "Ubuntu 24.04 microVM (utworzono skryptem)"
+    --description "Ubuntu ${UBUNTU_VERSION} microVM (utworzono skryptem)"
 
   msg_ok "microVM $CTID utworzony"
 }
@@ -931,15 +950,19 @@ EOF_BOOT
 # WSPÓLNY SETUP BAZOWY (LXC i microVM)
 ##############################################
 install_base_pkgs() {
-  local -a packages=(ca-certificates curl gnupg lsb-release apt-transport-https openssh-server nano git tzdata iputils-ping)
-  if [[ "$#" -gt 0 ]]; then
-    packages+=("$@")
-  fi
+  # Pakiety potrzebne samemu skryptowi; dodatkowe (nano, git...) przychodzą z DEFAULT_EXTRA_PACKAGES
+  local -a packages=(ca-certificates curl gnupg lsb-release apt-transport-https openssh-server tzdata)
+  local -a extra_pkgs=()
+  read -r -a extra_pkgs <<< "$DEFAULT_EXTRA_PACKAGES"
+  packages+=("${extra_pkgs[@]}" "$@")
 
   local base_script
   base_script=$(cat <<'EOF_BASE'
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
+
+TIMEZONE_VAL="$1"
+shift
 
 for _ in $(seq 1 60); do
   grep -Eqx 'apt|apt-get|dpkg|unattended-upgr' /proc/[0-9]*/comm 2>/dev/null || break
@@ -949,10 +972,15 @@ done
 apt-get -o DPkg::Lock::Timeout=120 update -y
 apt-get -o DPkg::Lock::Timeout=120 install -y "$@"
 
-timedatectl set-timezone Europe/Warsaw || ln -sf /usr/share/zoneinfo/Europe/Warsaw /etc/localtime
+# Strefa czasowa z DEFAULT_TIMEZONE (sprawdzana na hoście; tutaj weryfikujemy, bo tzdata jest w gościu)
+if [[ -e "/usr/share/zoneinfo/${TIMEZONE_VAL}" ]]; then
+  timedatectl set-timezone "$TIMEZONE_VAL" || ln -sf "/usr/share/zoneinfo/${TIMEZONE_VAL}" /etc/localtime
+else
+  echo "OSTRZEŻENIE: nieznana strefa czasowa '${TIMEZONE_VAL}' (DEFAULT_TIMEZONE) - zostawiam domyślną" >&2
+fi
 timedatectl set-ntp true 2>/dev/null || true
 
-# Bezpieczne ustawienie PermitRootLogin wygrywające z innymi drop-inami w Ubuntu 24.04
+# Bezpieczne ustawienie PermitRootLogin wygrywające z innymi drop-inami w Ubuntu
 mkdir -p /etc/ssh/sshd_config.d
 cat > /etc/ssh/sshd_config.d/00-root-login.conf <<'EOF_SSH'
 PermitRootLogin prohibit-password
@@ -972,7 +1000,7 @@ systemctl restart ssh
 EOF_BASE
 )
 
-  guest_exec_bash "$base_script" "${packages[@]}"
+  guest_exec_bash "$base_script" "$DEFAULT_TIMEZONE" "${packages[@]}"
 }
 
 install_aliases() {
@@ -1283,9 +1311,11 @@ main() {
   header_info
   require_root
   require_base_commands
-  if declare -F load_repo_config >/dev/null 2>&1; then
-    load_repo_config "$SCRIPT_DIR"
+  if ! declare -F load_repo_config >/dev/null 2>&1; then
+    msg_error "Brak ${SCRIPT_DIR}/lib/config.sh — skrypt musi leżeć w katalogu repozytorium."
+    exit 1
   fi
+  load_repo_config "$SCRIPT_DIR"
   validate_env_defaults
   collect_input
   setup_instance
