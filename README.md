@@ -1,80 +1,86 @@
 # pve-creators
 
-Zestaw interaktywnych skryptów Bash do szybkiego tworzenia i konfiguracji instancji na hoście **Proxmox VE** — ze wspólną konfiguracją (`.env` + `ssh_keys.pub`) współdzieloną między wszystkimi skryptami w repozytorium.
+**English** | [Polski](README.pl.md)
 
-Głównym narzędziem w repo jest **`ubuntu24-creator.sh`**: zunifikowany kreator **Ubuntu 24.04 LTS**, który potrafi postawić zarówno klasyczny kontener **LXC**, jak i izolowaną maszynę **microVM** (KVM / `pve-microvm`), z opcjonalną instalacją **Docker CE** oraz agenta **Hawser** (dla Dockhanda).
+A collection of interactive Bash scripts for quickly provisioning and configuring instances on a **Proxmox VE** host — powered by a single shared configuration (`.env` + `ssh_keys.pub`) across all scripts in the repository.
 
----
+The main script is **`ubuntu24-creator.sh`**: a unified **Ubuntu 24.04 LTS** creator capable of provisioning either a lightweight **LXC** container or an isolated **microVM** (KVM / `pve-microvm`), with optional **Docker CE** and **[Hawser](https://github.com/Finsys/hawser)** agent (for Dockhand).
 
-## Co robi `ubuntu24-creator.sh`?
-
-- **Dwa tryby w jednym kreatorze**:
-  - **LXC (`pct`)** — lekki, domyślnie nieuprzywilejowany kontener Ubuntu 24.04 (`nesting=1,keyctl=1`) z automatycznym wyszukiwaniem/pobieraniem szablonu `vztmpl` przez `pveam`.
-  - **microVM (`qm` + `pve-microvm`)** — lekka maszyna wirtualna KVM z izolowanym kernelem budowana w locie z obrazu OCI `ubuntu:24.04` (tymczasowy szablon jest automatycznie usuwany po klonowaniu, również w razie błędu dzięki `trap cleanup EXIT`).
-- **Inteligentny wybór storage i walidacja sieci**:
-  - Wylistowuje aktywne storage Proxmox obsługujące wymagany typ (`rootdir` / `images`) wraz z dostępnym miejscem (bezpośrednio przez `PVE::Storage`).
-  - Waliduje IPv4, CIDR (akceptuje zarówno `24`, jak i `/24`), Gateway, DNS, hostname (RFC-1123) oraz opcjonalny tag VLAN (`1–4094` albo `0`/`none` dla sieci bez VLANu).
-  - Sprawdza obecność bridge'a, ostrzega przy braku `vlan_filtering` (gdy używasz VLANu) i wykonuje szybki test `ping` wykrywający potencjalny konflikt IP.
-- **Konfiguracja bazowa i bezpieczeństwo SSH**:
-  - Wczytuje klucze publiczne z `ssh_keys.pub` i wymusza `PermitRootLogin prohibit-password` + `PubkeyAuthentication yes` w `/etc/ssh/sshd_config.d/00-root-login.conf`.
-  - W trybie microVM ustawia statyczną sieć (`systemd-networkd` + `/etc/microvm-static-net`, przetrwa restart), regeneruje `/etc/machine-id` i klucze hosta SSH oraz wyłącza `cloud-init`.
-  - Instaluje pakiet podstawowy (`openssh-server`, `curl`, `git`, `nano`, `iputils-ping`, `ca-certificates`, `gnupg`, `tzdata`), ustawia strefę czasową `Europe/Warsaw` i dopisuje wygodną funkcję `upgrade` w `/root/.bashrc`.
-- **Opcjonalny Docker CE + Hawser**:
-  - Instaluje oficjalny **Docker CE** (repozytorium DEB822) wraz z `docker-compose-plugin` i `docker-buildx-plugin`.
-  - Opcjonalnie uruchamia agenta **[Hawser](https://github.com/Finsys/hawser)** (`ghcr.io/finsys/hawser:latest`) z odseparowanym katalogiem konfiguracji (`/opt/hawser`) i katalogiem stacków (`/opt/hawser-stacks`) oraz weryfikacją healthchecka `/_hawser/health`.
-- **Weryfikacja końcowa**:
-  - Po zakończeniu konfiguracji sprawdza kernel, wersję OS, adresację IP, usługę `ssh`, liczbę kluczy w `authorized_keys`, wersję i `Storage Driver` Dockera oraz status/healthcheck kontenera `hawser`.
+> **Note:** Interactive prompts and messages inside `ubuntu24-creator.sh` are currently in Polish.
 
 ---
 
-## LXC vs microVM — który tryb wybrać?
+## What does `ubuntu24-creator.sh` do?
 
-| Cecha | LXC (`pct`) | microVM (`pve-microvm`) |
+- **Two modes in one wizard**:
+  - **LXC (`pct`)** — lightweight, unprivileged-by-default Ubuntu 24.04 container (`nesting=1,keyctl=1`) with automatic `vztmpl` template lookup and download via `pveam`.
+  - **microVM (`qm` + `pve-microvm`)** — lightweight KVM virtual machine with an isolated kernel, built on the fly from the `ubuntu:24.04` OCI image (the temporary template is automatically removed after cloning, including on failure via `trap cleanup EXIT`).
+- **Smart storage selection & network validation**:
+  - Lists active Proxmox storages supporting the required content type (`rootdir` / `images`) along with available free space directly via `PVE::Storage`.
+  - Validates IPv4 addresses, CIDR (accepts both `24` and `/24`), Gateway, DNS, RFC-1123 hostnames, and optional VLAN tagging (`1–4094`, or `0`/`none` for untagged networks).
+  - Verifies bridge existence, warns when `vlan_filtering` is disabled on a VLAN-tagged bridge, and runs a quick `ping` check to flag potential IP conflicts.
+- **Base configuration & SSH hardening**:
+  - Loads public keys from `ssh_keys.pub` and enforces `PermitRootLogin prohibit-password` + `PubkeyAuthentication yes` via `/etc/ssh/sshd_config.d/00-root-login.conf`.
+  - In microVM mode, configures persistent static networking (`systemd-networkd` + `/etc/microvm-static-net`, survives reboots), regenerates `/etc/machine-id` and SSH host keys, and disables `cloud-init`.
+  - Installs base packages (`openssh-server`, `curl`, `git`, `nano`, `iputils-ping`, `ca-certificates`, `gnupg`, `tzdata`), sets timezone (`Europe/Warsaw`), and adds a handy `upgrade` helper function to `/root/.bashrc`.
+- **Optional Docker CE + Hawser**:
+  - Installs official **Docker CE** (DEB822 repository) with `docker-compose-plugin` and `docker-buildx-plugin`.
+  - Optionally deploys the **[Hawser](https://github.com/Finsys/hawser)** agent (`ghcr.io/finsys/hawser:latest`) for Dockhand, keeping agent config (`/opt/hawser`) separated from stack files (`/opt/hawser-stacks`), and waits for the `/_hawser/health` healthcheck to report `healthy`.
+- **Post-install verification**:
+  - Reports kernel version, OS release, IP addresses, `ssh` service state, `authorized_keys` line count, Docker version & `Storage Driver`, and Hawser container status/health.
+
+---
+
+## LXC vs microVM — which mode to choose?
+
+| Feature | LXC (`pct`) | microVM (`pve-microvm`) |
 |---|---|---|
-| Kernel | Współdzielony z hostem PVE | Izolowany kernel KVM |
-| Izolacja dla Dockera | Wymaga `nesting=1` oraz poluzowania AppArmor | Pełna izolacja VM |
-| Źródło obrazu | Szablon LXC (`pveam`, `vztmpl`) | Obraz OCI `ubuntu:24.04` (budowany w locie) |
-| Zależności na hoście | Wbudowane narzędzia PVE | Wymaga `pve-microvm` + `python3` |
-| Konsola | `pct enter <ID>` | `qm terminal <ID>` |
+| Kernel | Shared with PVE host | Isolated KVM kernel |
+| Docker isolation | Requires `nesting=1` and relaxed AppArmor | Full VM-level isolation / sandboxing |
+| Base image source | LXC template (`pveam`, `vztmpl`) | `ubuntu:24.04` OCI image (built on the fly) |
+| Host requirements | Standard PVE tools | Requires `pve-microvm` + `python3` |
+| Console | `pct enter <ID>` | `qm terminal <ID>` |
 
 ---
 
-## Wymagania
+## Requirements
 
-Skrypty uruchamia się jako **`root` bezpośrednio na hoście Proxmox VE**.
+Scripts are executed as **`root` directly on a Proxmox VE host**.
 
-- **Wspólne**: `pvesh`, `ip`, `ping`, `awk`, `sort`, `base64`, `perl` (z modułem `PVE::Storage` — standard w PVE).
-- **Tryb LXC**: `pct`, `pveam` oraz storage obsługujący `vztmpl` i `rootdir`.
-- **Tryb microVM**: `qm`, `python3`, storage obsługujący `images` oraz zainstalowany projekt **[pve-microvm](https://github.com/rcarmo/pve-microvm)** (`pve-microvm-template`).
+- **Common**: `pvesh`, `ip`, `ping`, `awk`, `sort`, `base64`, `perl` (with `PVE::Storage`, standard on PVE).
+- **LXC mode**: `pct`, `pveam`, and storage supporting `vztmpl` and `rootdir`.
+- **microVM mode**: `qm`, `python3`, storage supporting `images`, and **[pve-microvm](https://github.com/rcarmo/pve-microvm)** (`pve-microvm-template`) installed on the host.
 
 ---
 
-## Struktura repozytorium
+## Repository structure
 
 ```text
 pve-creators/
 ├── .gitignore
-├── env.example           # wzór konfiguracji (commitowany)
-├── .env                  # lokalne tokeny i nadpisania (w .gitignore, chmod 600)
-├── ssh_keys.pub.example  # wzór pliku z kluczami SSH (commitowany)
-├── ssh_keys.pub          # lokalne klucze publiczne SSH (w .gitignore, chmod 600)
+├── README.md             # English documentation
+├── README.pl.md          # Polish documentation
+├── env.example           # config template (committed)
+├── .env                  # local tokens & overrides (gitignored, chmod 600)
+├── ssh_keys.pub.example  # SSH keys template (committed)
+├── ssh_keys.pub          # local SSH public keys (gitignored, chmod 600)
 ├── lib/
-│   └── config.sh         # wspólny loader konfiguracji dla wszystkich skryptów w repo
-└── ubuntu24-creator.sh   # zunifikowany kreator Ubuntu 24.04 (LXC + microVM)
+│   └── config.sh         # shared config loader for all scripts in this repo
+└── ubuntu24-creator.sh   # unified Ubuntu 24.04 creator (LXC + microVM)
 ```
 
 ---
 
-## Szybki start
+## Quick start
 
-1. Sklonuj repozytorium na hoście Proxmox VE i przejdź do jego katalogu:
+1. Clone the repository on your Proxmox VE host:
 
 ```bash
 git clone https://github.com/epixdonkey/pve-creators.git
 cd pve-creators
 ```
 
-2. Przygotuj pliki lokalnej konfiguracji (oba są automatycznie ignorowane przez `.gitignore`):
+2. Create your local config files (both are automatically ignored by `.gitignore`):
 
 ```bash
 chmod +x ubuntu24-creator.sh
@@ -82,16 +88,16 @@ cp env.example .env && chmod 600 .env
 cp ssh_keys.pub.example ssh_keys.pub && chmod 600 ssh_keys.pub
 ```
 
-3. Uzupełnij `.env` i `ssh_keys.pub`:
-   - Wygeneruj mocny token dla Hawsera (jeśli planujesz go instalować):
+3. Edit `.env` and `ssh_keys.pub`:
+   - Generate a strong token for Hawser (if you plan to install it):
      ```bash
      openssl rand -hex 32
      ```
-     i wklej go jako `HAWSER_TOKEN` w `.env`.
-   - Dostosuj domyślne ustawienia sieci i storage w `.env` (`DEFAULT_BRIDGE`, `DEFAULT_NET_BASE`, `DEFAULT_GATEWAY`, `DEFAULT_VLAN`, `DEFAULT_STORAGE`, `TEMPLATE_STORAGE`).
-   - Wklej swoje klucze publiczne SSH (po jednym w linii) do `ssh_keys.pub`.
+     and set it as `HAWSER_TOKEN` in `.env`.
+   - Adjust your network and storage defaults in `.env` (`DEFAULT_BRIDGE`, `DEFAULT_NET_BASE`, `DEFAULT_GATEWAY`, `DEFAULT_VLAN`, `DEFAULT_STORAGE`, `TEMPLATE_STORAGE`).
+   - Add your SSH public keys (one per line) to `ssh_keys.pub`.
 
-4. Uruchom kreator jako `root`:
+4. Run the creator as `root`:
 
 ```bash
 ./ubuntu24-creator.sh
@@ -99,43 +105,43 @@ cp ssh_keys.pub.example ssh_keys.pub && chmod 600 ssh_keys.pub
 
 ---
 
-## Najważniejsze zmienne w `.env`
+## Key `.env` variables
 
-Pełna lista z komentarzami znajduje się w [env.example](env.example).
+See [env.example](env.example) for the complete annotated template.
 
-| Zmienna | Domyślnie | Opis |
+| Variable | Default | Description |
 |---|---|---|
-| `DEFAULT_INSTANCE_TYPE` | `lxc` | Domyślny tryb w menu (`lxc` lub `microvm`) |
-| `DEFAULT_BRIDGE` | `vmbr0` | Domyślny bridge sieciowy |
-| `DEFAULT_NET_BASE` | `172.16.0` | Prefiks do podpowiedzi IP (`<BASE>.<CTID>`) |
-| `DEFAULT_GATEWAY` | `172.16.0.1` | Domyślna brama |
-| `DEFAULT_VLAN` | `16` | Domyślny VLAN tag (ustaw `""` lub `none`, jeśli nie używasz VLANu) |
-| `DEFAULT_CIDR` | `24` | Domyślna maska CIDR |
-| `DEFAULT_DNS` | `172.16.0.1` | Domyślny serwer DNS |
-| `DEFAULT_STORAGE` | `local-btrfs` | Domyślny storage dla dysku/rootfs |
-| `TEMPLATE_STORAGE` | `local-btrfs` | Storage dla szablonów LXC (`vztmpl`) |
-| `DEFAULT_CORES` / `DEFAULT_RAM` / `DEFAULT_SWAP` | `4` / `4096` / `512` | Zasoby (RAM i Swap w MB; Swap dotyczy tylko LXC) |
-| `DEFAULT_DISK_SIZE` | `12` | Domyślny rozmiar dysku w GiB |
-| `HAWSER_TOKEN` | — | Wymagany przy instalacji Hawsera (wygeneruj przez `openssl rand -hex 32`) |
-| `HAWSER_PORT` | `2376` | Port nasłuchu Hawsera (przekazywany jako `PORT` do kontenera) |
-| `HAWSER_CONFIG_DIR` | `/opt/hawser` | Katalog z `compose.yml` i `.env` samego agenta Hawser |
-| `HAWSER_STACKS_DIR` | `/opt/hawser-stacks` | Katalog stacków montowany do Hawsera |
-| `SSH_KEYS_FILE` | `ssh_keys.pub` | Opcjonalna ścieżka do pliku z kluczami publicznymi SSH |
+| `DEFAULT_INSTANCE_TYPE` | `lxc` | Default menu choice (`lxc` or `microvm`) |
+| `DEFAULT_BRIDGE` | `vmbr0` | Default network bridge |
+| `DEFAULT_NET_BASE` | `172.16.0` | Prefix for suggested IPs (`<BASE>.<CTID>`) |
+| `DEFAULT_GATEWAY` | `172.16.0.1` | Default gateway |
+| `DEFAULT_VLAN` | `16` | Default VLAN tag (set to `""` or `none` for untagged) |
+| `DEFAULT_CIDR` | `24` | Default CIDR prefix length |
+| `DEFAULT_DNS` | `172.16.0.1` | Default DNS server |
+| `DEFAULT_STORAGE` | `local-btrfs` | Default storage for rootfs / VM disk |
+| `TEMPLATE_STORAGE` | `local-btrfs` | Storage for LXC templates (`vztmpl`) |
+| `DEFAULT_CORES` / `DEFAULT_RAM` / `DEFAULT_SWAP` | `4` / `4096` / `512` | Resources (RAM & Swap in MB; Swap is LXC-only) |
+| `DEFAULT_DISK_SIZE` | `12` | Default disk size in GiB |
+| `HAWSER_TOKEN` | — | Required when installing Hawser (`openssl rand -hex 32`) |
+| `HAWSER_PORT` | `2376` | Hawser listen port (passed as `PORT` to the container) |
+| `HAWSER_CONFIG_DIR` | `/opt/hawser` | Directory storing Hawser's own `compose.yml` and `.env` |
+| `HAWSER_STACKS_DIR` | `/opt/hawser-stacks` | Stacks directory mounted into Hawser |
+| `SSH_KEYS_FILE` | `ssh_keys.pub` | Optional custom path to SSH public keys file |
 
 ---
 
-## Uwagi bezpieczeństwa i eksploatacji
+## Security & operational notes
 
-- **Uprawnienia konfiguracji**: pliki `.env` i `ssh_keys.pub` są objęte `.gitignore`. Loader `lib/config.sh` ostrzega, jeśli `.env` ma uprawnienia szersze niż `600`/`400`.
-- **Hawser bez TLS**: agent działa w trybie Standard po HTTP (`network_mode: host`, domyślnie port `2376`). Ogranicz dostęp do tego portu wyłącznie do zaufanej sieci/VLANu lub reguł firewalla.
-- **Docker w LXC (`AppArmor`)**: przy wyborze `LXC + Docker CE` skrypt dopisuje `lxc.apparmor.profile: unconfined` do konfiguracji kontenera, aby uniknąć problemów z uruchamianiem kontenerów zagnieżdżonych. Jeśli zależy Ci na silniejszej izolacji workloadów Dockera, użyj trybu **`microVM`**.
-- **Docker na `local-btrfs` w nieuprzywilejowanym LXC**: po utworzeniu LXC zwróć uwagę na pole `Storage Driver` w raporcie końcowym — jeśli Docker spadnie do `vfs` zamiast `overlay2`, rozważ ręczną konfigurację `/etc/docker/daemon.json`.
+- **Config file permissions**: `.env` and `ssh_keys.pub` are excluded via `.gitignore`. `lib/config.sh` warns if `.env` has permissions broader than `600`/`400`.
+- **Hawser without TLS**: runs in Standard mode over plain HTTP (`network_mode: host`, default port `2376`). Restrict access to this port to a trusted management network/VLAN or firewall rules.
+- **Docker inside LXC (`AppArmor`)**: when choosing `LXC + Docker CE`, the script adds `lxc.apparmor.profile: unconfined` to the container config to avoid nested-container AppArmor issues. For stronger workload isolation/sandboxing, use **`microVM`** mode.
+- **Docker on `local-btrfs` in unprivileged LXC**: check the `Storage Driver` line in the final verification output — if Docker falls back to `vfs` instead of `overlay2`, consider configuring `/etc/docker/daemon.json`.
 
 ---
 
-## Dodawanie kolejnych skryptów (`lib/config.sh`)
+## Extending with new scripts (`lib/config.sh`)
 
-Repozytorium jest przygotowane na kolejne kreatory (np. Debian, Fedora, klasyczne VM Q35). Każdy nowy skrypt wystarczy podpiąć do wspólnego loadera dwiema liniami:
+The repository is structured to host additional creators (e.g. Debian, Fedora, Q35 VMs). Any new script can load the shared `.env` and `DEFAULT_SSH_KEYS` array in two lines:
 
 ```bash
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -143,11 +149,9 @@ source "${SCRIPT_DIR}/lib/config.sh"
 load_repo_config "$SCRIPT_DIR"
 ```
 
-Dzięki temu automatycznie zyskuje obsługę `.env`, walidację uprawnień oraz tablicę `DEFAULT_SSH_KEYS`.
-
 ---
 
-## Projekty zewnętrzne
+## External projects
 
-- **pve-microvm**: [github.com/rcarmo/pve-microvm](https://github.com/rcarmo/pve-microvm) · [dokumentacja](https://rcarmo.github.io/projects/pve-microvm/)
+- **pve-microvm**: [github.com/rcarmo/pve-microvm](https://github.com/rcarmo/pve-microvm) · [documentation](https://rcarmo.github.io/projects/pve-microvm/)
 - **Hawser**: [github.com/Finsys/hawser](https://github.com/Finsys/hawser)
