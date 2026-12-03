@@ -3,7 +3,7 @@
 # Ubuntu 24.04 LXC & microVM Creator (Docker + optional Hawser) — Proxmox
 # Sprzęt: GMKtec K8 Plus (Ryzen 7 8845HS)
 #
-# Użycie:  ./ubuntu-creator.sh
+# Użycie:  ./ubuntu24-creator.sh
 # Konfig:  .env oraz ssh_keys.pub w katalogu repozytorium (ładowane przez lib/config.sh)
 #
 set -euo pipefail
@@ -35,7 +35,7 @@ DEFAULT_UNPRIVILEGED="1"      # tylko LXC
 DEFAULT_ONBOOT="1"
 
 HAWSER_TOKEN="WSTAW_TUTAJ_WLASNY_TOKEN"
-HAWSER_CONFIG_DIR="/opt/hawser-stacks/hawser"
+HAWSER_CONFIG_DIR="/opt/hawser"
 HAWSER_STACKS_DIR="/opt/hawser-stacks"
 HAWSER_PORT="2376"
 DEFAULT_INSTALL_HAWSER="y"
@@ -75,7 +75,7 @@ TEMPLATE_VOLID=""
 # UI
 ##############################################
 header_info() {
-  clear
+  clear 2>/dev/null || true
   cat <<"EOF_BANNER"
  _   _ _                 _           ____  _  _    ___  _  _
 | | | | |__  _   _ _ __ | |_ _   _  |___ \| || |  / _ \| || |
@@ -118,7 +118,7 @@ require_root() {
 
 require_base_commands() {
   local missing=0 cmd
-  for cmd in pvesh pvesm ip ping awk sort base64 perl; do
+  for cmd in pvesh ip ping awk sort base64 perl; do
     if ! command -v "$cmd" >/dev/null 2>&1; then
       msg_error "Brakuje komendy: $cmd (to host Proxmox?)"
       missing=1
@@ -181,7 +181,7 @@ my $cfg = PVE::Storage::config();
 my $scfg = eval { PVE::Storage::storage_check_enabled($cfg, $store) };
 die "Storage '$store' nie istnieje lub jest wyłączony.\n" if $@ || !$scfg;
 die "Storage '$store' nie obsługuje typu '$req'.\n" unless $scfg->{content}->{$req};
-my $info = PVE::Storage::storage_info($cfg, $req, $store)->{$store};
+my $info = PVE::Storage::storage_info($cfg, $req)->{$store};
 die "Storage '$store' nie jest aktywny na tym nodzie.\n" unless $info && $info->{enabled} && $info->{active};
 PERLCHECK
 }
@@ -276,6 +276,42 @@ is_valid_ipv4() {
   done
 }
 
+is_valid_hostname() {
+  local h="$1"
+  (( ${#h} >= 1 && ${#h} <= 63 )) || return 1
+  [[ "$h" =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$ ]]
+}
+
+validate_env_defaults() {
+  if [[ ! "$DEFAULT_CORES" =~ ^[0-9]+$ ]] || (( 10#$DEFAULT_CORES < 1 )); then
+    msg_error "DEFAULT_CORES w .env musi być dodatnią liczbą całkowitą (jest: '$DEFAULT_CORES')."
+    exit 1
+  fi
+  DEFAULT_CORES=$((10#$DEFAULT_CORES))
+
+  if [[ ! "$DEFAULT_RAM" =~ ^[0-9]+$ ]] || (( 10#$DEFAULT_RAM < 128 )); then
+    msg_error "DEFAULT_RAM w .env musi być liczbą całkowitą w MB >= 128 (jest: '$DEFAULT_RAM')."
+    exit 1
+  fi
+  DEFAULT_RAM=$((10#$DEFAULT_RAM))
+
+  if [[ ! "$DEFAULT_SWAP" =~ ^[0-9]+$ ]]; then
+    msg_error "DEFAULT_SWAP w .env musi być nieujemną liczbą całkowitą w MB (jest: '$DEFAULT_SWAP')."
+    exit 1
+  fi
+  DEFAULT_SWAP=$((10#$DEFAULT_SWAP))
+
+  if [[ "$DEFAULT_UNPRIVILEGED" != "0" && "$DEFAULT_UNPRIVILEGED" != "1" ]]; then
+    msg_error "DEFAULT_UNPRIVILEGED w .env musi wynosić 0 albo 1 (jest: '$DEFAULT_UNPRIVILEGED')."
+    exit 1
+  fi
+
+  if [[ "$DEFAULT_ONBOOT" != "0" && "$DEFAULT_ONBOOT" != "1" ]]; then
+    msg_error "DEFAULT_ONBOOT w .env musi wynosić 0 albo 1 (jest: '$DEFAULT_ONBOOT')."
+    exit 1
+  fi
+}
+
 validate_network_input() {
   if ! is_valid_ipv4 "$FINAL_IP"; then
     msg_error "Nieprawidłowy adres IPv4: $FINAL_IP"
@@ -293,9 +329,15 @@ validate_network_input() {
     msg_error "CIDR musi być liczbą z zakresu 1–32."
     exit 1
   fi
-  if [[ ! "$FINAL_VLAN" =~ ^[0-9]{1,4}$ ]] || (( 10#$FINAL_VLAN < 1 || 10#$FINAL_VLAN > 4094 )); then
-    msg_error "VLAN tag musi być liczbą z zakresu 1–4094."
+  FINAL_CIDR=$((10#$FINAL_CIDR))
+
+  if [[ -z "$FINAL_VLAN" || "$FINAL_VLAN" =~ ^(0|none|NONE)$ ]]; then
+    FINAL_VLAN=""
+  elif [[ ! "$FINAL_VLAN" =~ ^[0-9]{1,4}$ ]] || (( 10#$FINAL_VLAN < 1 || 10#$FINAL_VLAN > 4094 )); then
+    msg_error "VLAN tag musi być liczbą z zakresu 1–4094 albo 0/none (bez VLAN)."
     exit 1
+  else
+    FINAL_VLAN=$((10#$FINAL_VLAN))
   fi
 }
 
@@ -358,6 +400,12 @@ validate_hawser_settings() {
     msg_error "HAWSER_TOKEN może zawierać tylko litery, cyfry oraz znaki: . _ ~ -"
     exit 1
   fi
+
+  if [[ ! "$HAWSER_PORT" =~ ^[0-9]+$ ]] || (( 10#$HAWSER_PORT < 1 || 10#$HAWSER_PORT > 65535 )); then
+    msg_error "HAWSER_PORT musi być liczbą z zakresu 1–65535 (jest: '$HAWSER_PORT')."
+    exit 1
+  fi
+  HAWSER_PORT=$((10#$HAWSER_PORT))
 }
 
 ##############################################
@@ -392,6 +440,7 @@ collect_input() {
     msg_error "ID musi być liczbą z zakresu 100–999999999."
     exit 1
   fi
+  CTID=$((10#$CTID))
   if id_exists "$CTID"; then
     msg_error "ID $CTID już istnieje."
     exit 1
@@ -399,8 +448,8 @@ collect_input() {
 
   read -rp "Hostname [$DEFAULT_HOSTNAME]: " HOSTNAME
   HOSTNAME=${HOSTNAME:-$DEFAULT_HOSTNAME}
-  if [[ ! "$HOSTNAME" =~ ^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$ ]]; then
-    msg_error "Nieprawidłowy hostname: $HOSTNAME"
+  if ! is_valid_hostname "$HOSTNAME"; then
+    msg_error "Nieprawidłowy hostname (RFC-1123, maks. 63 znaki): $HOSTNAME"
     exit 1
   fi
 
@@ -437,8 +486,11 @@ collect_input() {
   read -rp "Bridge [$DEFAULT_BRIDGE]: " FINAL_BRIDGE; FINAL_BRIDGE=${FINAL_BRIDGE:-$DEFAULT_BRIDGE}
   read -rp "IP [$suggested_ip]: " FINAL_IP; FINAL_IP=${FINAL_IP:-$suggested_ip}
   read -rp "CIDR [/$DEFAULT_CIDR]: " FINAL_CIDR; FINAL_CIDR=${FINAL_CIDR:-$DEFAULT_CIDR}
+  FINAL_CIDR="${FINAL_CIDR#/}"
   read -rp "Gateway [$DEFAULT_GATEWAY]: " FINAL_GW; FINAL_GW=${FINAL_GW:-$DEFAULT_GATEWAY}
-  read -rp "VLAN tag [$DEFAULT_VLAN]: " FINAL_VLAN; FINAL_VLAN=${FINAL_VLAN:-$DEFAULT_VLAN}
+  local vlan_default_label="${DEFAULT_VLAN:-none}"
+  read -rp "VLAN tag (1-4094 lub 0/none bez VLAN) [$vlan_default_label]: " FINAL_VLAN
+  FINAL_VLAN=${FINAL_VLAN:-$DEFAULT_VLAN}
   read -rp "DNS [$DEFAULT_DNS]: " FINAL_DNS; FINAL_DNS=${FINAL_DNS:-$DEFAULT_DNS}
 
   validate_network_input
@@ -481,7 +533,11 @@ show_preview() {
   echo " ID:           $CTID"
   echo " Hostname:     $HOSTNAME"
   echo " OS:           Ubuntu 24.04"
-  echo " Bridge/VLAN:  $FINAL_BRIDGE / tag $FINAL_VLAN"
+  if [[ -n "$FINAL_VLAN" ]]; then
+    echo " Bridge/VLAN:  $FINAL_BRIDGE / tag $FINAL_VLAN"
+  else
+    echo " Bridge/VLAN:  $FINAL_BRIDGE (bez VLAN)"
+  fi
   echo " IP:           $FINAL_IP/$FINAL_CIDR"
   echo " Gateway:      $FINAL_GW"
   echo " DNS:          $FINAL_DNS"
@@ -607,7 +663,10 @@ create_lxc_container() {
   msg_info "Tworzenie kontenera LXC $CTID..."
 
   local net0 keys_text
-  net0="name=eth0,bridge=${FINAL_BRIDGE},ip=${FINAL_IP}/${FINAL_CIDR},gw=${FINAL_GW},tag=${FINAL_VLAN},type=veth"
+  net0="name=eth0,bridge=${FINAL_BRIDGE},ip=${FINAL_IP}/${FINAL_CIDR},gw=${FINAL_GW},type=veth"
+  if [[ -n "$FINAL_VLAN" ]]; then
+    net0="${net0},tag=${FINAL_VLAN}"
+  fi
 
   local -a LXC_ARGS=(
     create "$CTID" "$TEMPLATE_VOLID"
@@ -630,7 +689,7 @@ create_lxc_container() {
   keys_text=$(collect_ssh_keys_text)
   if [[ -n "$keys_text" ]]; then
     SSH_KEY_FILE=$(mktemp "/tmp/lxc_ssh_key_${CTID}.XXXXXX.pub")
-    printf '%s' "$keys_text" > "$SSH_KEY_FILE"
+    printf '%s\n' "$keys_text" > "$SSH_KEY_FILE"
     LXC_ARGS+=(--ssh-public-keys "$SSH_KEY_FILE")
   else
     msg_warn "Brak kluczy SSH — kontener bez dostępu SSH po kluczu."
@@ -682,11 +741,17 @@ create_microvm_instance() {
   TEMP_MICROVM_ID=$(get_free_temp_vmid)
   msg_info "Budowanie obrazu bazowego microVM (ubuntu:24.04) w locie [temp ID: $TEMP_MICROVM_ID]..."
 
+  local tmp_name="${HOSTNAME:0:59}"
+  while [[ "$tmp_name" == *- || "$tmp_name" == *. ]]; do
+    tmp_name="${tmp_name%?}"
+  done
+  tmp_name="${tmp_name:-microvm}-tmp"
+
   pve-microvm-template \
     --trust-image \
     --image ubuntu:24.04 \
     --vmid "$TEMP_MICROVM_ID" \
-    --name "${HOSTNAME}-tmp" \
+    --name "$tmp_name" \
     --storage "$FINAL_STORAGE" \
     --disk-size "${FINAL_DISK_SIZE}G" \
     --memory "$DEFAULT_RAM" \
@@ -699,8 +764,13 @@ create_microvm_instance() {
   qm destroy "$TEMP_MICROVM_ID" --purge
   TEMP_MICROVM_ID=""
 
+  local vm_net0="virtio,bridge=${FINAL_BRIDGE}"
+  if [[ -n "$FINAL_VLAN" ]]; then
+    vm_net0="${vm_net0},tag=${FINAL_VLAN}"
+  fi
+
   qm set "$CTID" \
-    --net0 "virtio,bridge=${FINAL_BRIDGE},tag=${FINAL_VLAN}" \
+    --net0 "$vm_net0" \
     --onboot "$DEFAULT_ONBOOT" \
     --boot order=scsi0 \
     --tags microvm \
@@ -732,11 +802,13 @@ start_and_bootstrap_microvm() {
   msg_ok "QEMU Guest Agent odpowiada"
 
   msg_info "Konfiguracja sieci statycznej, /etc/hosts, hasła, kluczy SSH i tożsamości microVM..."
-  local pw_b64 keys_text keys_b64
+  local pw_b64 keys_text keys_b64=""
   pw_b64=$(printf '%s' "$PASSWORD" | base64 -w0)
   PASSWORD=""
   keys_text=$(collect_ssh_keys_text)
-  keys_b64=$(printf '%s' "$keys_text" | base64 -w0)
+  if [[ -n "$keys_text" ]]; then
+    keys_b64=$(printf '%s\n' "$keys_text" | base64 -w0)
+  fi
 
   local bootstrap_script
   bootstrap_script=$(cat <<'EOF_BOOT'
@@ -749,10 +821,14 @@ DNS_VAL="$4"
 PW_B64="$5"
 KEYS_B64="$6"
 
-# 1. Zablokuj microvm-setup.service ZANIM sieć wstanie (zero kolizji z apt-get)
+# 1. Najpierw zaczekaj, gdyby apt/dpkg już zdążył wystartować (np. po szybkim DHCP), potem zablokuj microvm-setup.service
+for _ in $(seq 1 60); do
+  grep -Eqx 'apt|apt-get|dpkg' /proc/[0-9]*/comm 2>/dev/null || break
+  sleep 2
+done
 touch /etc/microvm-setup-done
-systemctl stop microvm-setup.service 2>/dev/null || true
 systemctl mask microvm-setup.service 2>/dev/null || true
+systemctl stop microvm-setup.service 2>/dev/null || true
 
 # 2. Hostname i /etc/hosts (obrazy OCI nie mają domyślnie wpisu localhost)
 hostnamectl set-hostname "$HOSTNAME_VAL" 2>/dev/null || echo "$HOSTNAME_VAL" > /etc/hostname
@@ -800,7 +876,9 @@ EOF_NETD
 rm -f /etc/systemd/network/20-microvm-dhcp.network
 
 systemctl restart systemd-networkd
-if systemctl list-unit-files systemd-resolved.service >/dev/null 2>&1 && systemctl is-enabled --quiet systemd-resolved 2>/dev/null; then
+if systemctl list-unit-files systemd-resolved.service >/dev/null 2>&1 \
+  && systemctl is-enabled --quiet systemd-resolved 2>/dev/null \
+  && [[ -L /etc/resolv.conf ]]; then
   systemctl restart systemd-resolved || true
 else
   rm -f /etc/resolv.conf
@@ -817,17 +895,11 @@ if [[ -n "$KEYS_B64" ]]; then
   KEYS_RAW=$(printf '%s' "$KEYS_B64" | base64 -d)
   if [[ -n "$KEYS_RAW" ]]; then
     install -d -o root -g root -m 0700 /root/.ssh
-    printf '%s' "$KEYS_RAW" > /root/.ssh/authorized_keys
+    printf '%s\n' "$KEYS_RAW" > /root/.ssh/authorized_keys
     chown root:root /root/.ssh/authorized_keys
     chmod 0600 /root/.ssh/authorized_keys
   fi
 fi
-
-# 8. Poczekaj, gdyby apt/dpkg już zdążył wystartować wcześniej
-for _ in $(seq 1 60); do
-  grep -Eqx 'apt|apt-get|dpkg' /proc/[0-9]*/comm 2>/dev/null || break
-  sleep 2
-done
 EOF_BOOT
 )
 
@@ -842,7 +914,7 @@ EOF_BOOT
   msg_info "Weryfikacja interfejsu sieciowego w microVM..."
   local net_timeout=45
   while [[ "$net_timeout" -gt 0 ]]; do
-    if guest_exec_bash "ip -4 addr show | grep -q 'inet ${FINAL_IP}/'" >/dev/null 2>&1; then
+    if guest_exec_bash "ip -4 addr show | grep -qF 'inet ${FINAL_IP}/${FINAL_CIDR}'" >/dev/null 2>&1; then
       msg_ok "Interfejs sieciowy ma adres ${FINAL_IP}/${FINAL_CIDR}"
       return 0
     fi
@@ -893,6 +965,7 @@ elif grep -q "^PermitRootLogin" /etc/ssh/sshd_config; then
   sed -i "s/^PermitRootLogin.*/PermitRootLogin prohibit-password/" /etc/ssh/sshd_config
 fi
 
+mkdir -p /run/sshd
 sshd -t
 systemctl enable --now ssh
 systemctl restart ssh
@@ -998,8 +1071,9 @@ services:
 
     environment:
       TOKEN: "\${HAWSER_TOKEN:?HAWSER_TOKEN is missing from .env}"
-      STACKS_DIR: ${HAWSER_STACKS_DIR}
-      AGENT_NAME: ${HOSTNAME}
+      PORT: "${HAWSER_PORT}"
+      STACKS_DIR: "${HAWSER_STACKS_DIR}"
+      AGENT_NAME: "${HOSTNAME}"
 
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
@@ -1007,7 +1081,7 @@ services:
 
     healthcheck:
       test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:${HAWSER_PORT}/_hawser/health || exit 1"]
-      interval: 30s
+      interval: 15s
       timeout: 5s
       retries: 3
       start_period: 10s
@@ -1039,13 +1113,15 @@ EOF_HAWSER
 
   guest_exec_bash "$hawser_script" "$HAWSER_CONFIG_DIR" "$HAWSER_STACKS_DIR" "$env_b64" "$compose_b64"
 
-  msg_info "Oczekiwanie na uruchomienie Hawser..."
-  local attempt status=""
-  for ((attempt=1; attempt<=30; attempt++)); do
-    status=$(guest_exec_bash "docker inspect hawser --format '{{.State.Status}}' 2>/dev/null || true" | tr -d '\r\n')
+  msg_info "Oczekiwanie na uruchomienie i healthcheck Hawser..."
+  local attempt inspect_out="" status="" health=""
+  for ((attempt=1; attempt<=45; attempt++)); do
+    inspect_out=$(guest_exec_bash "docker inspect hawser --format '{{.State.Status}}|{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' 2>/dev/null || true" 2>/dev/null | tr -d '\r\n' || true)
+    status="${inspect_out%%|*}"
+    health="${inspect_out#*|}"
 
-    if [[ "$status" == "running" ]]; then
-      msg_ok "Hawser uruchomiony"
+    if [[ "$status" == "running" && ( "$health" == "healthy" || "$health" == "none" ) ]]; then
+      msg_ok "Hawser uruchomiony (status: $status, health: $health)"
       break
     fi
 
@@ -1055,11 +1131,17 @@ EOF_HAWSER
       return 1
     fi
 
+    if [[ "$health" == "unhealthy" ]]; then
+      msg_error "Hawser nie przeszedł healthchecka (status: $status, health: $health). Ostatnie logi:"
+      guest_exec_bash "docker logs --tail 80 hawser || true" || true
+      return 1
+    fi
+
     sleep 2
   done
 
-  if [[ "$status" != "running" ]]; then
-    msg_error "Hawser nie uruchomił się w ciągu 60 sekund. Ostatnie logi:"
+  if [[ "$status" != "running" || ( "$health" != "healthy" && "$health" != "none" ) ]]; then
+    msg_error "Hawser nie osiągnął stanu healthy w ciągu 90 sekund (status: ${status:-brak}, health: ${health:-brak}). Ostatnie logi:"
     guest_exec_bash "docker logs --tail 80 hawser || true" || true
     return 1
   fi
@@ -1080,9 +1162,8 @@ verify_container() {
   local verify_script
   verify_script=$(cat <<'EOF_VERIFY'
 set -euo pipefail
-INSTALL_DOCKER="$1"
-INSTALL_HAWSER="$2"
-HAWSER_CFG="$3"
+INSTALL_HAWSER="$1"
+HAWSER_CFG="$2"
 
 echo "===== KERNEL & OS ====="
 uname -r
@@ -1116,12 +1197,12 @@ if [[ "$INSTALL_HAWSER" == "y" ]]; then
   echo
   echo "===== HAWSER ====="
   docker compose -f "$HAWSER_CFG/compose.yml" ps
-  docker inspect hawser --format "Status: {{.State.Status}}"
+  docker inspect hawser --format "Status: {{.State.Status}} (health: {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}})"
 fi
 EOF_VERIFY
 )
 
-  guest_exec_bash "$verify_script" "$INSTALL_DOCKER" "$INSTALL_HAWSER" "$HAWSER_CONFIG_DIR"
+  guest_exec_bash "$verify_script" "$INSTALL_HAWSER" "$HAWSER_CONFIG_DIR"
   msg_ok "Weryfikacja zakończona"
 }
 
@@ -1158,7 +1239,11 @@ show_summary() {
   echo -e " Hostname:    ${C_BOLD}$HOSTNAME${C_RESET}"
   echo -e " Storage:     ${C_BOLD}$FINAL_STORAGE (${FINAL_DISK_SIZE}G)${C_RESET}"
   echo -e " IP:          ${C_BOLD}$FINAL_IP/$FINAL_CIDR${C_RESET}"
-  echo -e " Bridge/VLAN: ${C_BOLD}$FINAL_BRIDGE / tag $FINAL_VLAN${C_RESET}"
+  if [[ -n "$FINAL_VLAN" ]]; then
+    echo -e " Bridge/VLAN: ${C_BOLD}$FINAL_BRIDGE / tag $FINAL_VLAN${C_RESET}"
+  else
+    echo -e " Bridge/VLAN: ${C_BOLD}$FINAL_BRIDGE (bez VLAN)${C_RESET}"
+  fi
   echo -e " Gateway:     ${C_BOLD}$FINAL_GW${C_RESET}"
   echo -e " DNS:         ${C_BOLD}$FINAL_DNS${C_RESET}"
   if [[ "$INSTANCE_TYPE" == "lxc" ]]; then
@@ -1201,6 +1286,7 @@ main() {
   if declare -F load_repo_config >/dev/null 2>&1; then
     load_repo_config "$SCRIPT_DIR"
   fi
+  validate_env_defaults
   collect_input
   setup_instance
   show_summary

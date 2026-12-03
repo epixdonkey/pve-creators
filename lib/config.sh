@@ -22,7 +22,7 @@ load_repo_config() {
     # shellcheck disable=SC1090
     source "$env_file"
   else
-    _cfg_warn "Brak $env_file (skopiuj .env.example -> .env). Używam wartości domyślnych."
+    _cfg_warn "Brak $env_file (skopiuj env.example -> .env). Używam wartości domyślnych."
   fi
 
   local keys_file="${SSH_KEYS_FILE:-${base_dir}/ssh_keys.pub}"
