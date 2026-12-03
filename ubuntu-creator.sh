@@ -44,17 +44,24 @@ INSTALL_HAWSER="n"
 TEMPLATE_VOLID=""
 
 ##############################################
+# PAKIETY BAZOWE GOŚCIA
+##############################################
+# Potrzebne samemu skryptowi; dodatkowe przychodzą z DEFAULT_EXTRA_PACKAGES
+BASE_REQUIRED_PACKAGES=(ca-certificates curl gnupg lsb-release apt-transport-https openssh-server tzdata)
+
+##############################################
 # UI
 ##############################################
 header_info() {
   clear 2>/dev/null || true
   cat <<"EOF_BANNER"
- _   _ _                 _           ____  _  _    ___  _  _
-| | | | |__  _   _ _ __ | |_ _   _  |___ \| || |  / _ \| || |
-| | | | '_ \| | | | '_ \| __| | | |   __) | || |_| | | | || |_
-| |_| | |_) | |_| | | | | |_| |_| |  / __/|__   _| |_| |__   _|
- \___/|_.__/ \__,_|_| |_|\__|\__,_| |_____|  |_|(_)___/   |_|
-   PROXMOX CREATOR: LXC / microVM (Ubuntu + Docker + Hawser)
+                                          _
+ _ ____   _____        ___ _ __ ___  __ _| |_ ___  _ __ ___
+| '_ \ \ / / _ \_____ / __| '__/ _ \/ _` | __/ _ \| '__/ __|
+| |_) \ V /  __/_____| (__| | |  __/ (_| | || (_) | |  \__ \
+| .__/ \_/ \___|      \___|_|  \___|\__,_|\__\___/|_|  |___/
+|_|
+   Ubuntu LXC / microVM creator (Docker + optional Hawser)
 EOF_BANNER
 }
 
@@ -576,7 +583,7 @@ show_preview() {
   if [[ "$INSTALL_DOCKER" =~ ^[yY]$ ]]; then
     echo " Docker CE:    TAK"
   else
-    echo " Docker CE:    NIE (tylko base: openssh-server, curl, tzdata${DEFAULT_EXTRA_PACKAGES:+ + $DEFAULT_EXTRA_PACKAGES})"
+    echo " Docker CE:    NIE (pakiety bazowe: $(base_packages_description))"
   fi
 
   if [[ "$INSTALL_HAWSER" =~ ^[yY]$ ]]; then
@@ -949,9 +956,13 @@ EOF_BOOT
 ##############################################
 # WSPÓLNY SETUP BAZOWY (LXC i microVM)
 ##############################################
+# Opis pakietów bazowych do komunikatów: potrzebne skryptowi plus DEFAULT_EXTRA_PACKAGES
+base_packages_description() {
+  printf '%s' "${BASE_REQUIRED_PACKAGES[*]}${DEFAULT_EXTRA_PACKAGES:+ $DEFAULT_EXTRA_PACKAGES}"
+}
+
 install_base_pkgs() {
-  # Pakiety potrzebne samemu skryptowi; dodatkowe (nano, git...) przychodzą z DEFAULT_EXTRA_PACKAGES
-  local -a packages=(ca-certificates curl gnupg lsb-release apt-transport-https openssh-server tzdata)
+  local -a packages=("${BASE_REQUIRED_PACKAGES[@]}")
   local -a extra_pkgs=()
   read -r -a extra_pkgs <<< "$DEFAULT_EXTRA_PACKAGES"
   packages+=("${extra_pkgs[@]}" "$@")
@@ -1178,7 +1189,7 @@ EOF_HAWSER
 }
 
 install_base() {
-  msg_info "Instalacja pakietów bazowych (nano, git, curl, ping, ssh)..."
+  msg_info "Instalacja pakietów bazowych ($(base_packages_description))..."
   install_base_pkgs
   install_aliases
   msg_ok "Pakiety bazowe zainstalowane"
